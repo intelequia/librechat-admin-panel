@@ -1,5 +1,5 @@
-import { useState, useMemo } from 'react';
 import { Button, Dialog, Icon } from '@clickhouse/click-ui';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { PrincipalType, SystemRoles } from 'librechat-data-provider';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { TUser } from 'librechat-data-provider';
@@ -17,9 +17,9 @@ import {
   roleAssignmentsQueryOptions,
   allRolesQueryOptions,
 } from '@/server';
+import { useLocalize, useReturnFocus, useRefreshScopes } from '@/hooks';
 import { cn, errorText, notifySuccess, notifyError } from '@/utils';
 import { Avatar, TrashButton } from '@/components/shared';
-import { useLocalize, useRefreshScopes } from '@/hooks';
 import { ConfirmDialog } from '@/components/access';
 
 const CONFIRM_TITLE_KEYS: Record<t.RemoveTarget['kind'], string> = {
@@ -46,6 +46,9 @@ export function UserDetailDialog({
   const localize = useLocalize();
   const queryClient = useQueryClient();
   const refreshScopes = useRefreshScopes();
+  const returnFocus = useReturnFocus(!!user);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const addButton = useCallback(() => addRef.current, []);
 
   const [view, setView] = useState<'main' | 'add'>('main');
   const [removeTarget, setRemoveTarget] = useState<t.RemoveTarget | null>(null);
@@ -213,6 +216,7 @@ export function UserDetailDialog({
           title={dialogTitle}
           showClose
           onClose={handleClose}
+          onCloseAutoFocus={returnFocus}
           className="modal-frost max-w-lg!"
         >
           {user && view === 'main' && (
@@ -241,6 +245,7 @@ export function UserDetailDialog({
 
               {(canManageRoles || canManageGroups || canAssignConfigs) && (
                 <Button
+                  ref={addRef}
                   htmlType="button"
                   type="secondary"
                   label={localize('com_users_add_profiles')}
@@ -294,6 +299,7 @@ export function UserDetailDialog({
         saving={busy}
         onConfirm={handleConfirmRemove}
         onCancel={() => setRemoveTarget(null)}
+        returnFocusTo={addButton}
       />
     </>
   );

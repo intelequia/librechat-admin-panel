@@ -226,6 +226,18 @@ describe('ArrayObjectField', () => {
     );
   });
 
+  it('keeps the other deletion pending when one of two entries with one name comes back', () => {
+    const onEmit = vi.fn();
+    const tagged = { name: 'external', tag: 'kept' };
+    render(<StatefulList initial={[tagged, { name: 'external' }]} onEmit={onEmit} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_delete external' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete external' }));
+    fireEvent.click(screen.getByRole('button', { name: 'append externally' }));
+    fireEvent.click(screen.getByRole('button', { name: /com_config_ctl_entry_undo_a11y/ }));
+    expect(onEmit).toHaveBeenLastCalledWith([tagged, { name: 'external' }]);
+    expect(screen.queryByText('com_config_ctl_entry_pending_delete')).not.toBeInTheDocument();
+  });
+
   it('shows an empty state even when the add button lives elsewhere', () => {
     render(
       <ArrayObjectField
@@ -693,7 +705,7 @@ describe('ListField', () => {
     render(
       <ListField id="l" values={['\n\nHuman:', 'STOP']} onChange={onChange} onClear={vi.fn()} />,
     );
-    expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('\n\nHuman:');
+    expect(screen.getByRole('textbox', { name: 'com_ui_item 1' })).toHaveValue('\n\nHuman:');
     fireEvent.click(screen.getByRole('button', { name: /com_ui_add_item/ }));
     expect(onChange).not.toHaveBeenCalled();
     const draft = screen.getByRole('textbox', { name: 'com_ui_item 3' });
@@ -726,8 +738,8 @@ describe('ListField', () => {
         keepsWhitespace
       />,
     );
-    const stop = document.querySelector('textarea') as HTMLTextAreaElement;
-    expect(stop.value).toBe('\n');
+    const stop = screen.getByRole('textbox', { name: 'com_ui_item 1' });
+    expect(stop).toHaveValue('\n');
     fireEvent.change(stop, { target: { value: '\n\n' } });
     fireEvent.blur(stop);
     expect(onChange).toHaveBeenLastCalledWith(['\n\n', 'STOP']);

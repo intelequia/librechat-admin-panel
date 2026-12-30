@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { LIVE, LIVE_SKIP_REASON } from './live';
+import { LIVE, LIVE_SKIP_REASON, lockBase, lockUserProfile } from './live';
 
 /**
  * The YAML import wizard needs LibreChat's admin config API, which the mock
@@ -31,11 +31,12 @@ async function previewAndApply(page: Page, target: RegExp) {
 /** Opens the USER role's profile, creating it on a clean database. */
 async function ensureUserProfile(page: Page) {
   await page.goto('/configuration?tab=system&scope=role:USER');
-  await page.waitForLoadState('networkidle');
+  const opened = page.getByRole('button', { name: /^Select scope: USER/ });
   const create = page.getByRole('button', { name: 'Create profile' });
-  if ((await create.count()) === 0) return;
+  await expect(opened.or(create)).toBeVisible({ timeout: 30_000 });
+  if (await opened.isVisible()) return;
   await create.click();
-  await expect(page.getByRole('button', { name: /^Select scope: USER/ })).toBeVisible();
+  await expect(opened).toBeVisible();
 }
 
 async function startBalanceIn(page: Page, scope?: string) {
@@ -44,36 +45,65 @@ async function startBalanceIn(page: Page, scope?: string) {
   return page.locator('#balance-startBalance');
 }
 
-test('imports a snippet into Base, previewing exactly its keys', async ({ page }) => {
-  const value = 100000 + (Date.now() % 100000);
-  await openWizard(
-    page,
-    `version: 1.3.3\nbalance:\n  startBalance: ${value}\ninterface:\n  prompts: false\n`,
-  );
-  await page.getByRole('radio', { name: /^Base configuration/ }).click();
-  const { dialog, apply } = await previewAndApply(page, /into Base configuration$/);
-  await expect(dialog.getByRole('checkbox')).toHaveCount(1);
-  await expect(dialog.getByText('Starting credits')).toBeVisible();
-  await expect(dialog.getByText(/Prompts: managed with role permissions/)).toBeVisible();
-  await apply.click();
-  await expect(
-    page.getByText(/Imported 1 value into the base configuration/).first(),
-  ).toBeVisible();
-  await expect(await startBalanceIn(page)).toHaveValue(value.toLocaleString('en-US'));
+/**
+ * Puts Base's Starting credits back to librechat.yaml when an import left an
+ * override there. Base otherwise keeps it after the run, and every Base
+ * override shows in the configuration page's visual baselines.
+ */
+async function revertBaseStartBalance(page: Page) {
+  await startBalanceIn(page);
+  const revert = page.getByRole('button', {
+    name: /^(Revert to .+|Remove override): Starting credits$/,
+  });
+  if ((await revert.count()) === 0) return;
+  await revert.click();
+  await page.getByRole('button', { name: /^Review & save$/ }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^Save$/ }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(revert).toHaveCount(0);
+}
+
+test.describe('the base configuration', () => {
+  lockBase(({ page }) => revertBaseStartBalance(page));
+
+  test('imports a snippet into Base, previewing exactly its keys', async ({ page }) => {
+    const value = 100000 + (Date.now() % 100000);
+    await openWizard(
+      page,
+      `version: 1.3.3\nbalance:\n  startBalance: ${value}\ninterface:\n  prompts: false\n`,
+    );
+    await page.getByRole('radio', { name: /^Base configuration/ }).click();
+    const { dialog, apply } = await previewAndApply(page, /into Base configuration$/);
+    await expect(dialog.getByRole('checkbox')).toHaveCount(1);
+    await expect(dialog.getByText('Starting credits')).toBeVisible();
+    await expect(dialog.getByText(/Prompts: managed with role permissions/)).toBeVisible();
+    await apply.click();
+    await expect(
+      page.getByText(/Imported 1 value into the base configuration/).first(),
+    ).toBeVisible();
+    await expect(await startBalanceIn(page)).toHaveValue(value.toLocaleString('en-US'));
+  });
 });
 
-test('imports into an existing profile, comparing with its own values', async ({ page }) => {
-  const value = 200000 + (Date.now() % 100000);
-  await ensureUserProfile(page);
-  await openWizard(page, `balance:\n  startBalance: ${value}\n`, 'role:USER');
-  await expect(page.getByRole('radio', { name: /This profile \(USER\)/ })).toHaveAttribute(
-    'aria-checked',
-    'true',
-  );
-  const { apply } = await previewAndApply(page, /into Role: USER$/);
-  await apply.click();
-  await expect(page.getByText(/Imported 1 value into Role: USER/).first()).toBeVisible();
-  await expect(await startBalanceIn(page, 'role:USER')).toHaveValue(value.toLocaleString('en-US'));
+test.describe('the USER role profile', () => {
+  lockUserProfile();
+
+  test('imports into an existing profile, comparing with its own values', async ({ page }) => {
+    const value = 200000 + (Date.now() % 100000);
+    await ensureUserProfile(page);
+    await openWizard(page, `balance:\n  startBalance: ${value}\n`, 'role:USER');
+    await expect(page.getByRole('radio', { name: /This profile \(USER\)/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    const { apply } = await previewAndApply(page, /into Role: USER$/);
+    await apply.click();
+    await expect(page.getByText(/Imported 1 value into Role: USER/).first()).toBeVisible();
+    await expect(await startBalanceIn(page, 'role:USER')).toHaveValue(
+      value.toLocaleString('en-US'),
+    );
+  });
 });
 
 test('imports into a role that has no profile yet', async ({ page }) => {
@@ -92,7 +122,7 @@ test('creating a new role is a separate, labelled option', async ({ page }) => {
   await openWizard(page, 'balance:\n  refillIntervalValue: 9\n');
   await page.getByRole('radio', { name: /^Create a new role or group/ }).click();
   await expect(page.getByText(/Also creates the role or group itself/)).toBeVisible();
-  await page.getByLabel('Name').fill(name);
+  await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill(name);
   const { apply } = await previewAndApply(page, new RegExp(`into New Role: ${name}$`));
   await apply.click();
   await expect(

@@ -1,5 +1,5 @@
 import { PrincipalType } from 'librechat-data-provider';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { Button, Dialog, Tabs } from '@clickhouse/click-ui';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import type { AdminMember, AdminUserSearchResult } from '@librechat/data-schemas';
@@ -15,17 +15,31 @@ import {
   MEMBERS_PAGE_SIZE,
 } from '@/server';
 import {
-  Avatar,
   LoadingState,
-  Pagination,
   DecorativeIcon,
   SelectedMemberList,
-  TrashButton,
   UserSearchInline,
 } from '@/components/shared';
-import { useLocalize, useRefreshScopes, useConfigFeatures } from '@/hooks';
+import {
+  cn,
+  notifyError,
+  notifySuccess,
+  withShareGroups,
+  changedPermissions,
+  withShownShareGroups,
+  withPermissionChanges,
+  withStoredPermissions,
+} from '@/utils';
+import {
+  useLocalize,
+  useReturnFocus,
+  useRefreshScopes,
+  useConfigFeatures,
+  useAddedPermissions,
+  useSharesWithGroups,
+} from '@/hooks';
 import { RolePermissionsPanel } from './RolePermissionsPanel';
-import { cn, notifySuccess, notifyError } from '@/utils';
+import { MemberList } from './MemberList';
 
 type EditRoleTab = 'details' | 'permissions' | 'members';
 
@@ -33,10 +47,13 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
   const localize = useLocalize();
   const queryClient = useQueryClient();
   const refreshScopes = useRefreshScopes();
+  const returnFocus = useReturnFocus(!!role);
   const [activeTab, setActiveTab] = useState<EditRoleTab>('details');
+  /** The role as last saved: a rename changes its id, and a later step of that save may still fail. */
+  const [saved, setSaved] = useState(role);
   const [name, setName] = useState(role?.name ?? '');
   const [description, setDescription] = useState(role?.description ?? '');
-  const [permissions, setPermissions] = useState<t.RolePermissions | null>(null);
+  const [permissionEdits, setPermissionEdits] = useState<t.PermissionChanges>({});
   const [error, setError] = useState('');
 
   const [page, setPage] = useState(1);
@@ -44,27 +61,23 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
   const [pendingRemovals, setPendingRemovals] = useState<AdminMember[]>([]);
 
   const roleDetail = useQuery({
-    ...roleQueryOptions(role?.id ?? ''),
+    ...roleQueryOptions(saved?.id ?? ''),
     enabled: !!role,
   });
 
+  const addedPermissions = useAddedPermissions();
+  const sharesWithGroups = useSharesWithGroups();
   const { roleRenameMovesProfile } = useConfigFeatures();
   const { data: scopes } = useQuery({ ...availableScopesOptions, enabled: !!role });
   const hasProfile =
-    role != null &&
+    saved != null &&
     (scopes ?? []).some(
-      (scope) => scope.principalType === PrincipalType.ROLE && scope.principalId === role.name,
+      (scope) => scope.principalType === PrincipalType.ROLE && scope.principalId === saved.name,
     );
-  const isRenaming = role != null && name.trim() !== '' && name.trim() !== role.name;
-
-  useEffect(() => {
-    if (roleDetail.data && permissions === null) {
-      setPermissions(roleDetail.data.permissions);
-    }
-  }, [roleDetail.data, permissions]);
+  const isRenaming = saved != null && name.trim() !== '' && name.trim() !== saved.name;
 
   const membersQuery = useQuery({
-    ...roleMembersQueryOptions(role?.id ?? '', page),
+    ...roleMembersQueryOptions(saved?.id ?? '', page),
     placeholderData: keepPreviousData,
     enabled: !!role,
   });
@@ -75,13 +88,24 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
   const removalIds = new Set(pendingRemovals.map((m) => m.userId));
   const existingIds = [...members.map((m) => m.userId), ...pendingAdditions.map((u) => u.id)];
 
-  const detailsDirty = name !== role?.name || description !== role?.description;
-  const permissionsDirty =
-    permissions !== null &&
-    JSON.stringify(permissions) !== JSON.stringify(roleDetail.data?.permissions);
+  const detailsDirty = name !== saved?.name || description !== saved?.description;
+  const storedPermissions =
+    roleDetail.data && withStoredPermissions(roleDetail.data.permissions, addedPermissions);
+  const savedPermissions =
+    storedPermissions && sharesWithGroups ? withShareGroups(storedPermissions) : storedPermissions;
+  const permissions = savedPermissions && withPermissionChanges(savedPermissions, permissionEdits);
+  const permissionChanges =
+    savedPermissions && permissions
+      ? withShownShareGroups(changedPermissions(savedPermissions, permissionEdits), permissions)
+      : {};
+  const permissionsDirty = Object.keys(permissionChanges).length > 0;
   const membersDirty = pendingAdditions.length > 0 || pendingRemovals.length > 0;
 
   const addUser = (user: AdminUserSearchResult) => {
+    if (removalIds.has(user.id)) {
+      unstageRemoval(user.id);
+      return;
+    }
     setPendingAdditions((prev) => {
       if (prev.some((u) => u.id === user.id)) return prev;
       return [...prev, user];
@@ -93,6 +117,7 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
   };
 
   const stageRemoval = useCallback((member: AdminMember) => {
+    setPendingAdditions((prev) => prev.filter((u) => u.id !== member.userId));
     setPendingRemovals((prev) => {
       if (prev.some((m) => m.userId === member.userId)) return prev;
       return [...prev, member];
@@ -109,17 +134,28 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
     }: {
       name: string;
     }): Promise<{ roleId: string; name: string }> => {
-      if (!role) throw new Error(localize('com_access_role_unavailable'));
-      let roleId = role.id;
+      if (!saved) throw new Error(localize('com_access_role_unavailable'));
+      let roleId = saved.id;
       if (detailsDirty) {
         const result = await updateRoleFn({
-          data: { id: role.id, name: submittedName, description },
+          data: { id: saved.id, name: submittedName, description },
         });
         roleId = result.role.id;
+        if (roleDetail.data) {
+          queryClient.setQueryData(roleQueryOptions(roleId).queryKey, {
+            ...result.role,
+            permissions: roleDetail.data.permissions,
+          });
+        }
+        setSaved({ ...saved, id: roleId, name: submittedName, description });
       }
-      if (permissionsDirty && permissions) {
+      if (permissionsDirty) {
         try {
-          await updateRolePermissionsFn({ data: { id: roleId, permissions } });
+          const result = await updateRolePermissionsFn({
+            data: { id: roleId, permissions: permissionChanges },
+          });
+          queryClient.setQueryData(roleQueryOptions(roleId).queryKey, result.role);
+          setPermissionEdits({});
         } catch (err) {
           if (detailsDirty) {
             throw new Error(
@@ -137,14 +173,19 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
           removeRoleMemberFn({ data: { roleId, userId: member.userId } }),
         ),
       ]);
-      const failures = memberResults.filter(
-        (r): r is PromiseRejectedResult => r.status === 'rejected',
+      const savedChanges = new Set(
+        [...pendingAdditions, ...pendingRemovals].filter(
+          (_, i) => memberResults[i].status === 'fulfilled',
+        ),
       );
-      if (failures.length > 0) {
+      const failedCount = memberResults.length - savedChanges.size;
+      if (failedCount > 0) {
+        setPendingAdditions((prev) => prev.filter((user) => !savedChanges.has(user)));
+        setPendingRemovals((prev) => prev.filter((member) => !savedChanges.has(member)));
         const parts: string[] = [];
         if (detailsDirty) parts.push(localize('com_access_details_saved'));
         if (permissionsDirty) parts.push(localize('com_access_permissions_saved'));
-        parts.push(localize('com_access_member_ops_failed', { count: failures.length }));
+        parts.push(localize('com_access_member_ops_failed', { count: failedCount }));
         throw new Error(parts.join(', '));
       }
       return { roleId, name: submittedName };
@@ -190,6 +231,7 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
         title={localize('com_access_edit_role')}
         showClose
         onClose={onClose}
+        onCloseAutoFocus={returnFocus}
         className="modal-frost max-w-2xl!"
       >
         <form onSubmit={handleSubmit} className="flex flex-col gap-5">
@@ -236,12 +278,12 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
                     aria-describedby={
                       isRenaming && hasProfile ? 'edit-role-rename-note' : undefined
                     }
-                    className="rounded-lg border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2 text-sm text-(--cui-color-text-default) placeholder:text-(--cui-color-text-disabled) disabled:cursor-not-allowed disabled:opacity-50"
+                    className="rounded-lg border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2 text-sm text-(--cui-color-text-default) placeholder:text-(--cui-color-text-muted) disabled:cursor-not-allowed disabled:opacity-50"
                   />
                   {isRenaming && hasProfile && (
                     <RenameProfileNote
                       id="edit-role-rename-note"
-                      name={role.name}
+                      name={saved.name}
                       moves={roleRenameMovesProfile}
                     />
                   )}
@@ -261,7 +303,7 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
                     placeholder={localize('com_access_role_desc_placeholder')}
                     disabled={!canManage}
                     readOnly={!canManage}
-                    className="rounded-lg border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2 text-sm text-(--cui-color-text-default) placeholder:text-(--cui-color-text-disabled) disabled:cursor-not-allowed disabled:opacity-50"
+                    className="rounded-lg border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2 text-sm text-(--cui-color-text-default) placeholder:text-(--cui-color-text-muted) disabled:cursor-not-allowed disabled:opacity-50"
                   />
                 </div>
               </div>
@@ -277,7 +319,7 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
                   if (roleDetail.isLoading) {
                     return <LoadingState className="flex items-center justify-center py-8" />;
                   }
-                  if (roleDetail.isError || !permissions) {
+                  if (roleDetail.isError || !savedPermissions || !permissions) {
                     return (
                       <div className="flex flex-col items-center justify-center gap-3 py-8 text-center text-sm text-(--cui-color-text-muted)">
                         <p>{localize('com_access_permissions_load_error')}</p>
@@ -295,7 +337,9 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
                   return (
                     <RolePermissionsPanel
                       permissions={permissions}
-                      onChange={setPermissions}
+                      onChange={(next) =>
+                        setPermissionEdits(changedPermissions(savedPermissions, next))
+                      }
                       disabled={!canManage || updateMutation.isPending}
                     />
                   );
@@ -353,6 +397,7 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
                   fetching={membersQuery.isFetching}
                   removalIds={removalIds}
                   onRemove={stageRemoval}
+                  onUndoRemove={unstageRemoval}
                   canManage={canManage}
                   total={total}
                   currentPage={page}
@@ -383,7 +428,6 @@ export function EditRoleDialog({ role, canManage, onClose }: t.EditRoleDialogPro
               disabled={
                 !canManage ||
                 !name.trim() ||
-                (permissionsDirty && permissions === null) ||
                 (!detailsDirty && !permissionsDirty && !membersDirty) ||
                 updateMutation.isPending
               }
@@ -419,107 +463,5 @@ function RenameProfileNote({ id, name, moves }: t.RenameProfileNoteProps) {
           : localize('com_access_rename_profile_warning', { name })}
       </span>
     </p>
-  );
-}
-
-interface MemberListProps {
-  members: AdminMember[];
-  loading: boolean;
-  error: boolean;
-  fetching: boolean;
-  removalIds: Set<string>;
-  onRemove: (member: AdminMember) => void;
-  canManage: boolean;
-  total: number;
-  currentPage: number;
-  totalPages: number;
-  onPageChange: (page: number) => void;
-}
-
-function MemberList({
-  members,
-  loading,
-  error,
-  fetching,
-  removalIds,
-  onRemove,
-  canManage,
-  total,
-  currentPage,
-  totalPages,
-  onPageChange,
-}: MemberListProps) {
-  const localize = useLocalize();
-
-  if (loading) {
-    return (
-      <LoadingState className="flex items-center justify-center gap-2 py-6 text-sm text-(--cui-color-text-muted)" />
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex items-center justify-center py-6 text-sm text-(--cui-color-foreground-danger)">
-        {localize('com_error_load_members')}
-      </div>
-    );
-  }
-
-  if (members.length === 0 && total === 0) {
-    return (
-      <div className="flex items-center justify-center py-6 text-sm text-(--cui-color-text-muted)">
-        {localize('com_access_no_members')}
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col">
-      <span className="mb-2 text-xs font-medium text-(--cui-color-text-muted)">
-        {localize('com_access_member_count', { count: total })}
-      </span>
-      <div
-        className={cn(
-          'max-h-64 overflow-auto rounded-lg border border-(--cui-color-stroke-default)',
-          fetching && 'opacity-60 transition-opacity',
-        )}
-      >
-        {members.map((member, i) => {
-          const staged = removalIds.has(member.userId);
-          return (
-            <div
-              key={member.userId}
-              className={cn(
-                'flex items-center justify-between px-3 py-2',
-                i < members.length - 1 && 'border-b border-(--cui-color-stroke-default)',
-                staged && 'opacity-40',
-              )}
-            >
-              <div className="flex items-center gap-3">
-                <Avatar name={member.name} />
-                <div className="flex flex-col">
-                  <span
-                    className={cn(
-                      'text-sm font-medium text-(--cui-color-text-default)',
-                      staged && 'line-through',
-                    )}
-                  >
-                    {member.name}
-                  </span>
-                  <span className="text-xs text-(--cui-color-text-muted)">{member.email}</span>
-                </div>
-              </div>
-              {canManage && !staged && (
-                <TrashButton
-                  onClick={() => onRemove(member)}
-                  ariaLabel={`${localize('com_access_remove_member')} ${member.name}`}
-                />
-              )}
-            </div>
-          );
-        })}
-      </div>
-      <Pagination currentPage={currentPage} totalPages={totalPages} onPageChange={onPageChange} />
-    </div>
   );
 }

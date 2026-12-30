@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 
 const sessionState: { data: Record<string, unknown> } = { data: {} };
 const updateSpy = vi.fn(async (next: Record<string, unknown>) => {
@@ -37,11 +37,18 @@ import {
 
 const fetchMock = vi.fn();
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout'] });
   fetchMock.mockReset();
   updateSpy.mockClear();
   sessionState.data = {};
   tenantHeader.value = undefined;
   vi.stubGlobal('fetch', fetchMock);
+});
+
+/** Forgets the renewals a test made, so the next one can reuse its tokens. */
+afterEach(() => {
+  vi.runAllTimers();
+  vi.useRealTimers();
 });
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -99,6 +106,7 @@ describe('refreshAdminToken — tenant header forwarding', () => {
     expect(fetchMock).toHaveBeenCalledWith('http://lc.test/api/auth/refresh', {
       method: 'POST',
       headers: { Cookie: 'refreshToken=rt1', 'X-Tenant-Id': 'tenant-a' },
+      redirect: 'manual',
     });
   });
 
@@ -110,6 +118,79 @@ describe('refreshAdminToken — tenant header forwarding', () => {
     expect(fetchMock).toHaveBeenCalledWith('http://lc.test/api/auth/refresh', {
       method: 'POST',
       headers: { Cookie: 'refreshToken=rt1' },
+      redirect: 'manual',
+    });
+  });
+});
+
+describe('refreshAdminToken — SSO providers', () => {
+  it('renews an OpenID session through the admin OAuth refresh, naming the provider', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { token: 'new-jwt', expiresAt: 999 }));
+
+    const result = await refreshAdminToken('rt1', 'openid', 'user-1');
+
+    expect(result).toEqual({ token: 'new-jwt', expiresAt: 999 });
+    expect(fetchMock).toHaveBeenCalledWith('http://lc.test/api/admin/oauth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: 'rt1', user_id: 'user-1', provider: 'openid' }),
+    });
+  });
+
+  it('renews a Google session through the admin OAuth refresh, never the password cookie route', async () => {
+    tenantHeader.value = 'tenant-a';
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { token: 'google-jwt', refreshToken: 'google-rt2', expiresAt: 999 }),
+    );
+
+    const result = await refreshAdminToken('google-rt1', 'google', 'user-1');
+
+    expect(result).toEqual({ token: 'google-jwt', refreshToken: 'google-rt2', expiresAt: 999 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('http://lc.test/api/admin/oauth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': 'tenant-a' },
+      body: JSON.stringify({
+        refresh_token: 'google-rt1',
+        user_id: 'user-1',
+        provider: 'google',
+      }),
+    });
+  });
+
+  it('does not refresh a Google session without its user id', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    expect(await refreshAdminToken('google-rt1', 'google', undefined)).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it('sends a SAML session to no refresh route: LibreChat has none for it', async () => {
+    expect(await refreshAdminToken('saml-rt', 'saml', 'user-1')).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the refresh token Google rotated in the session', async () => {
+    sessionState.data = {
+      token: 'cur',
+      refreshToken: 'google-rt1',
+      tokenProvider: 'google',
+      user: { id: 'u' },
+      expiresAt: Date.now() + 1_000,
+    };
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { token: 'google-jwt', refreshToken: 'google-rt2', expiresAt: 4242 }),
+    );
+
+    const result = await ensureFreshBearer(30_000);
+
+    expect(result).toBe('google-jwt');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://lc.test/api/admin/oauth/refresh');
+    expect(updateSpy.mock.calls[0][0]).toMatchObject({
+      token: 'google-jwt',
+      refreshToken: 'google-rt2',
+      expiresAt: 4242,
     });
   });
 });
@@ -184,6 +265,49 @@ describe('refreshAdminTokenDeduped', () => {
   });
 });
 
+describe('a request that still carries the replaced refresh token', () => {
+  const stale = () => ({
+    token: 'jwt-1',
+    refreshToken: 'late-rt1',
+    tokenProvider: 'librechat',
+    user: { id: 'late-user' },
+  });
+  const renewed = () =>
+    new Response(JSON.stringify({ token: 'jwt-2' }), {
+      headers: { 'Set-Cookie': 'refreshToken=late-rt2; Path=/; HttpOnly' },
+    });
+
+  it('gets the renewed session instead of renewing again', async () => {
+    fetchMock.mockResolvedValueOnce(renewed());
+    sessionState.data = stale();
+    await refreshOn401();
+
+    sessionState.data = stale();
+    await expect(refreshOn401()).resolves.toBe('jwt-2');
+
+    expect(sessionState.data).toMatchObject({ token: 'jwt-2', refreshToken: 'late-rt2' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('is refused by LibreChat once the renewal is no longer recent', async () => {
+    fetchMock.mockResolvedValueOnce(renewed()).mockResolvedValueOnce(jsonResponse(401, {}));
+    sessionState.data = stale();
+    await refreshOn401();
+    vi.advanceTimersByTime(60_000);
+
+    sessionState.data = stale();
+    await expect(refreshOn401()).rejects.toThrow('OPENID_SESSION_ENDED');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('renews again when the first renewal kept the refresh token', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, { token: 'jwt-n' }));
+    await refreshAdminTokenDeduped('kept-rt', 'openid', 'late-user');
+    await refreshAdminTokenDeduped('kept-rt', 'openid', 'late-user');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('ensureFreshBearer', () => {
   it('returns the existing token when expiresAt is far in the future', async () => {
     sessionState.data = {
@@ -240,7 +364,7 @@ describe('ensureFreshBearer', () => {
     expect(updateSpy.mock.calls[0][0]).toMatchObject({ refreshToken: 'rt-stable' });
   });
 
-  it('returns the stale token when refresh fails', async () => {
+  it('clears the session when refresh confirms it is invalid', async () => {
     sessionState.data = {
       token: 'cur',
       refreshToken: 'rt',
@@ -250,10 +374,10 @@ describe('ensureFreshBearer', () => {
     };
     fetchMock.mockResolvedValueOnce(jsonResponse(401, { error: 'nope' }));
 
-    const result = await ensureFreshBearer(30_000);
-
-    expect(result).toBe('cur');
-    expect(updateSpy).not.toHaveBeenCalled();
+    await expect(ensureFreshBearer(30_000)).rejects.toThrow('OPENID_SESSION_ENDED');
+    expect(sessionState.data.token).toBeUndefined();
+    expect(sessionState.data.refreshToken).toBeUndefined();
+    expect(sessionState.data.user).toBeUndefined();
   });
 
   it('returns undefined when no token and no refreshToken are present', async () => {
@@ -288,10 +412,146 @@ describe('refreshOn401', () => {
     });
   });
 
-  it('returns undefined when there is no refresh token', async () => {
+  it('clears the rejected bearer when there is no refresh token', async () => {
     sessionState.data = { token: 'cur' };
-    const result = await refreshOn401();
-    expect(result).toBeUndefined();
+    await expect(refreshOn401()).rejects.toThrow('OPENID_SESSION_ENDED');
+    expect(sessionState.data.token).toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('session failures during renewal', () => {
+  beforeEach(() => {
+    sessionState.data = {
+      token: 'old-bearer',
+      refreshToken: 'session-a',
+      tokenProvider: 'openid',
+      user: { id: 'user-1' },
+      expiresAt: Date.now() - 1_000,
+    };
+  });
+
+  it.each(['openid', 'google', 'librechat'] as const)(
+    'ends only the rejected %s session after a logout response',
+    async (provider) => {
+      sessionState.data.tokenProvider = provider;
+      fetchMock.mockResolvedValueOnce(jsonResponse(401, { error_code: 'OPENID_SESSION_ENDED' }));
+
+      await expect(ensureFreshBearer(30_000)).rejects.toThrow('OPENID_SESSION_ENDED');
+      expect(sessionState.data.token).toBeUndefined();
+      expect(sessionState.data.refreshToken).toBeUndefined();
+      expect(sessionState.data.user).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    [503, { error_code: 'AUTH_SESSION_CHECK_UNAVAILABLE' }],
+    [503, { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' }],
+    [401, { error_code: 'AUTH_SESSION_CHECK_UNAVAILABLE' }],
+    [502, {}],
+    [503, null],
+    [429, {}],
+    [404, {}],
+    [408, {}],
+    [200, { unexpected: true }],
+  ])('keeps credentials after response %s %j and recovers on Retry', async (status, body) => {
+    const before = { ...sessionState.data };
+    fetchMock.mockResolvedValueOnce(jsonResponse(status as number, body));
+
+    await expect(ensureFreshBearer(30_000)).rejects.toThrow('AUTH_SESSION_CHECK_UNAVAILABLE');
+    expect(sessionState.data).toEqual(before);
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { token: 'new-bearer', refreshToken: 'session-a-rotated' }),
+    );
+    await expect(ensureFreshBearer(30_000)).resolves.toBe('new-bearer');
+    expect(sessionState.data.refreshToken).toBe('session-a-rotated');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['openid', 'google', 'librechat'] as const)(
+    'keeps %s credentials when the renewal request cannot reach LibreChat',
+    async (provider) => {
+      sessionState.data.tokenProvider = provider;
+      const before = { ...sessionState.data };
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      await expect(refreshOn401()).rejects.toThrow('AUTH_SESSION_CHECK_UNAVAILABLE');
+      expect(sessionState.data).toEqual(before);
+      expect(updateSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requires sign-in when renewal requires two-factor enrollment', async () => {
+    sessionState.data.tokenProvider = 'librechat';
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        code: 'TWO_FACTOR_ENROLLMENT_REQUIRED',
+        twoFAPending: true,
+        twoFASetupRequired: true,
+        tempToken: 'setup-token',
+      }),
+    );
+
+    await expect(refreshOn401()).rejects.toThrow('OPENID_SESSION_ENDED');
+    expect(sessionState.data.token).toBeUndefined();
+    expect(sessionState.data.refreshToken).toBeUndefined();
+  });
+
+  it('keeps credentials when OpenID is temporarily not configured', async () => {
+    const before = { ...sessionState.data };
+    fetchMock.mockResolvedValueOnce(jsonResponse(503, { error_code: 'OPENID_NOT_CONFIGURED' }));
+
+    await expect(refreshOn401()).rejects.toThrow('AUTH_SESSION_CHECK_UNAVAILABLE');
+    expect(sessionState.data).toEqual(before);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('treats a 401 with no error body as a refused renewal', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(401, null));
+
+    await expect(refreshOn401()).rejects.toThrow('OPENID_SESSION_ENDED');
+    expect(sessionState.data.token).toBeUndefined();
+    expect(sessionState.data.refreshToken).toBeUndefined();
+  });
+
+  it('keeps credentials when a successful renewal has an unreadable body', async () => {
+    const before = { ...sessionState.data };
+    fetchMock.mockResolvedValueOnce(new Response('not JSON', { status: 200 }));
+
+    await expect(refreshOn401()).rejects.toThrow('AUTH_SESSION_CHECK_UNAVAILABLE');
+    expect(sessionState.data).toEqual(before);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not let a revoked session end a separate session for the same user', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(401, { error_code: 'OPENID_SESSION_ENDED' }))
+      .mockResolvedValueOnce(jsonResponse(200, { token: 'session-b-bearer' }));
+
+    const ended = refreshAdminTokenDeduped('session-a', 'openid', 'user-1');
+    const active = refreshAdminTokenDeduped('session-b', 'openid', 'user-1');
+
+    await expect(ended).resolves.toBeUndefined();
+    await expect(active).resolves.toEqual({ token: 'session-b-bearer' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares a temporary failure only with callers renewing the same session', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(503, { error_code: 'AUTH_SESSION_CHECK_UNAVAILABLE' }))
+      .mockResolvedValueOnce(jsonResponse(200, { token: 'session-b-bearer' }));
+
+    const first = refreshAdminTokenDeduped('session-a', 'openid', 'user-1');
+    const same = refreshAdminTokenDeduped('session-a', 'openid', 'user-1');
+    const separate = refreshAdminTokenDeduped('session-b', 'openid', 'user-1');
+    const results = await Promise.allSettled([first, same, separate]);
+
+    expect(results[0]).toMatchObject({ status: 'rejected' });
+    expect(results[1]).toMatchObject({ status: 'rejected' });
+    expect(results[2]).toEqual({ status: 'fulfilled', value: { token: 'session-b-bearer' } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

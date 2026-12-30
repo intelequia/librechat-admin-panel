@@ -1,15 +1,19 @@
 import { useState, useEffect } from 'react';
 import { Icon } from '@clickhouse/click-ui';
+import { useQuery } from '@tanstack/react-query';
 import { createFileRoute, Outlet, useRouter, Link, redirect } from '@tanstack/react-router';
+import type { QueryClient } from '@tanstack/react-query';
 import type { ErrorComponentProps } from '@tanstack/react-router';
-import { useCapabilities, useCommandMenu, useLocalize } from '@/hooks';
+import type * as t from '@/types';
+import { capabilitiesQueryOptions, useCommandMenu, useDocumentTitle, useLocalize } from '@/hooks';
+import { AccessDenied, PermissionsUnavailable } from '@/components/shared';
+import { SystemCapabilities, hasImpliedCapability } from '@/constants';
 import { ConfigContractProvider } from '@/contexts/ContractContext';
 import { CommandMenu } from '@/components/CommandMenu';
-import { AccessDenied } from '@/components/shared';
-import { SystemCapabilities } from '@/constants';
 import { Sidebar } from '@/components/Sidebar';
 import { verifyAdminTokenFn } from '@/server';
 import { Header } from '@/components/Header';
+import { hasSessionRedirectHold, notifySessionRedirectHolds } from '@/utils';
 
 const ROUTE_TITLE_KEYS: Record<string, string> = {
   '/': 'com_dash_title',
@@ -20,18 +24,113 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
   '/help': 'com_help_title',
 };
 
+/** Browser tab titles that differ from the header's ("Welcome!" names no page). */
+const DOCUMENT_TITLE_KEYS: Record<string, string> = {
+  '/': 'com_nav_dashboard',
+};
+
+/** Presentation context only; a fresh entry always verifies the session again. */
+const verifiedSessions = new WeakMap<QueryClient, t.AppSessionContext>();
+
 export const Route = createFileRoute('/_app')({
-  beforeLoad: async ({ location }) => {
-    const result = await verifyAdminTokenFn();
+  beforeLoad: async ({ location, cause, context, abortController }) => {
+    const previous = verifiedSessions.get(context.queryClient);
+    const result = await verifyAdminTokenFn({ data: { refresh: cause === 'enter' } }).catch(
+      (error) => ({
+        valid: false as const,
+        error:
+          error instanceof Error && error.message === 'OPENID_SESSION_ENDED'
+            ? 'OPENID_SESSION_ENDED'
+            : 'AUTH_SESSION_CHECK_UNAVAILABLE',
+      }),
+    );
+
+    abortController.signal.throwIfAborted();
+    const held =
+      cause === 'stay' &&
+      hasSessionRedirectHold() &&
+      previous?.pathname === location.pathname;
+    if (held) {
+      if (!result.valid) {
+        notifySessionRedirectHolds(
+          result.error === 'AUTH_SESSION_CHECK_UNAVAILABLE'
+            ? 'AUTH_SESSION_CHECK_UNAVAILABLE'
+            : 'OPENID_SESSION_ENDED',
+        );
+      } else if (
+        result.user.id !== previous.user.id ||
+        (result.tenantId ?? null) !== previous.tenantId
+      ) {
+        notifySessionRedirectHolds('OPENID_SESSION_ENDED');
+      }
+      return { ...previous, sessionHeld: true };
+    }
 
     if (!result.valid) {
+      let session: 'ended' | 'unavailable' | undefined;
+      if (result.error === 'AUTH_SESSION_CHECK_UNAVAILABLE') session = 'unavailable';
+      if (result.error === 'OPENID_SESSION_ENDED') session = 'ended';
       throw redirect({
         to: '/login',
-        search: { redirect: location.href },
+        search: {
+          redirect: location.href,
+          ...(session ? { session } : {}),
+        },
       });
     }
 
-    return { user: result.user };
+    const session = {
+      user: result.user,
+      tenantId: result.tenantId ?? null,
+      pathname: location.pathname,
+    };
+    return { ...session, sessionHeld: false };
+  },
+  loader: ({ context, location, cause, abortController }): Promise<t.AppGateLoaderData> => {
+    if (context.sessionHeld) return Promise.resolve({ verified: true });
+    const options = capabilitiesQueryOptions(context.user.id);
+    const previous = context.queryClient.getQueryState(options.queryKey);
+    return context.queryClient.fetchQuery(options).then(
+      () => {
+        if (cause !== 'preload' && !abortController.signal.aborted) {
+          verifiedSessions.set(context.queryClient, {
+            user: context.user,
+            tenantId: context.tenantId,
+            pathname: location.pathname,
+          });
+        }
+        return { verified: true };
+      },
+      (error) => {
+        if (
+          error instanceof Error &&
+          (error.message === 'AUTH_SESSION_CHECK_UNAVAILABLE' ||
+            error.message === 'OPENID_SESSION_ENDED')
+        ) {
+          if (
+            cause === 'stay' &&
+            !abortController.signal.aborted &&
+            previous?.data &&
+            hasSessionRedirectHold() &&
+            verifiedSessions.get(context.queryClient)?.pathname === location.pathname
+          ) {
+            notifySessionRedirectHolds(error.message);
+            context.queryClient.setQueryData(options.queryKey, previous.data, {
+              updatedAt: previous.dataUpdatedAt,
+            });
+            return { verified: true };
+          }
+          throw redirect({
+            to: '/login',
+            search: {
+              redirect: location.href,
+              session: error.message === 'OPENID_SESSION_ENDED' ? 'ended' : 'unavailable',
+            },
+          });
+        }
+        return { verified: false };
+      },
+    );
   },
   pendingMs: 300,
   pendingComponent: AppPending,
@@ -40,9 +139,18 @@ export const Route = createFileRoute('/_app')({
   notFoundComponent: AppNotFound,
 });
 
+/**
+ * Renders the panel only once the viewer's capabilities say it is an admin.
+ * The loader has settled them by now; when it could not verify them (no
+ * answer, or a stale one it failed to fetch again), the query holds the error
+ * and the layout shows `PermissionsUnavailable` (not retried on mount: the
+ * loader just tried). Once verified, a failed background refetch keeps the
+ * last answer instead of taking an admin out of the panel.
+ */
 function AppLayout() {
   const { user } = Route.useRouteContext();
-  const { hasCapability, isLoading, isError } = useCapabilities();
+  const { verified } = Route.useLoaderData();
+  const { data, error } = useQuery({ ...capabilitiesQueryOptions(user.id), retryOnMount: false });
   const router = useRouter();
   const localize = useLocalize();
   const { open, setOpen } = useCommandMenu();
@@ -51,6 +159,12 @@ function AppLayout() {
     return stored !== null ? stored === 'true' : true;
   });
   const pathname = router.state.location.pathname;
+  const matchedKey = Object.keys(ROUTE_TITLE_KEYS).find((route) =>
+    route === '/' ? pathname === '/' : pathname.startsWith(route),
+  );
+  const title = matchedKey ? localize(ROUTE_TITLE_KEYS[matchedKey]) : undefined;
+  const documentTitleKey = matchedKey && DOCUMENT_TITLE_KEYS[matchedKey];
+  useDocumentTitle(documentTitleKey ? localize(documentTitleKey) : title);
 
   const toggleSidebar = () =>
     setSidebarCollapsed((prev) => {
@@ -70,14 +184,15 @@ function AppLayout() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  if (!isLoading && !isError && !hasCapability(SystemCapabilities.ACCESS_ADMIN)) {
+  if (!data || (!verified && error)) {
+    return error ? <PermissionsUnavailable /> : <AppPending />;
+  }
+  if (
+    !data.available ||
+    !hasImpliedCapability(data.capabilities, SystemCapabilities.ACCESS_ADMIN)
+  ) {
     return <AccessDenied />;
   }
-
-  const matchedKey = Object.keys(ROUTE_TITLE_KEYS).find((route) =>
-    route === '/' ? pathname === '/' : pathname.startsWith(route),
-  );
-  const title = matchedKey ? localize(ROUTE_TITLE_KEYS[matchedKey]) : undefined;
 
   return (
     <ConfigContractProvider>
@@ -95,7 +210,7 @@ function AppLayout() {
   );
 }
 
-/** Shell placeholder while the session is verified, instead of a blank page. */
+/** Shell placeholder while the session and capabilities are verified, instead of a blank page. */
 function AppPending() {
   const localize = useLocalize();
   return (
@@ -112,6 +227,7 @@ function AppPending() {
 function AppError({ error }: ErrorComponentProps) {
   if (import.meta.env.DEV) console.error(error);
   const localize = useLocalize();
+  useDocumentTitle(localize('com_error_page_title'));
   return (
     <div role="alert" className="flex min-h-screen items-center justify-center p-6">
       <div className="flex max-w-sm flex-col items-center gap-4 text-center">
@@ -137,6 +253,7 @@ function AppError({ error }: ErrorComponentProps) {
 
 function AppNotFound() {
   const localize = useLocalize();
+  useDocumentTitle(localize('com_error_not_found_title'));
   return (
     <div role="alert" className="flex min-h-screen items-center justify-center p-6">
       <div className="flex max-w-sm flex-col items-center gap-4 text-center">

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { LIVE, LIVE_SKIP_REASON, openConfigTab } from './live';
+import { LIVE, LIVE_SKIP_REASON, lockBase, openConfigTab } from './live';
 
 /**
  * Features tab journeys (WS13): the memory agent switch, allowlists, web
@@ -35,6 +35,7 @@ async function setText(field: Locator, value: string) {
 test.describe('Features editors', () => {
   test.skip(!LIVE, LIVE_SKIP_REASON);
   test.describe.configure({ mode: 'serial', timeout: 120_000 });
+  lockBase();
 
   test('the memory agent switches from a librechat.yaml ID to an inline model and back', async ({
     page,
@@ -63,9 +64,7 @@ test.describe('Features editors', () => {
     );
     await expect(memory.getByLabel('Model', { exact: true })).toHaveValue('gpt-4o-mini');
 
-    await memory
-      .getByRole('button', { name: /^Revert Agent to its librechat\.yaml value/ })
-      .click();
+    await memory.getByRole('button', { name: /^Revert to librechat\.yaml \(.*\): Agent$/ }).click();
     await review(page);
     await saveAndWait(page);
     await expect(memory.getByRole('button', { name: 'Existing agent' })).toHaveAttribute(
@@ -119,8 +118,12 @@ test.describe('Features editors', () => {
       web.getByText('Stored encrypted. Only the last characters are shown.'),
     ).toBeVisible();
 
-    await web.getByRole('button', { name: /^Revert Serper API key/ }).click();
-    await web.getByRole('button', { name: /^Revert Search provider/ }).click();
+    await web
+      .getByRole('button', { name: /^(Revert to .+|Remove override): Serper API key$/ })
+      .click();
+    await web
+      .getByRole('button', { name: /^(Revert to .+|Remove override): Search provider$/ })
+      .click();
     await review(page);
     await saveAndWait(page);
   });

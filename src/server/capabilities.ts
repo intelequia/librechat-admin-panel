@@ -16,12 +16,15 @@ import {
   AUDIT_ACTIONS,
   AUDIT_CATEGORIES,
   AUDIT_OUTCOMES,
+  AUDIT_LOG_CATEGORIES,
   AUDIT_SEVERITIES,
   AUDIT_ACTOR_TYPES,
   READ_AUDIT_LOG_CAPABILITY,
+  OBJECT_ID_PATTERN,
   isAuditEntryId,
 } from '@/constants';
 import { apiFetch, extractApiError } from './utils/api';
+import { fetchAllPages } from '@/utils';
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -50,20 +53,34 @@ function toAdminSystemGrant(raw: RawGrant): AdminSystemGrant {
 
 // ── Reads ────────────────────────────────────────────────────────────
 
-export const getAllGrantsFn = createServerFn({ method: 'GET' }).handler(
-  async (): Promise<{ grants: AdminSystemGrant[] }> => {
-    const response = await apiFetch('/api/admin/grants');
-    if (!response.ok) {
-      await extractApiError(response, 'Failed to fetch grants');
-    }
-    const json = (await response.json()) as { grants: RawGrant[] };
-    return { grants: json.grants.map(toAdminSystemGrant) };
-  },
-);
+/** Backend max per request is 200; the grants page reads every grant in pages of this size. */
+const ALL_GRANTS_LIMIT = 200;
+
+export const getGrantsFn = createServerFn({ method: 'GET' })
+  .validator(z.object({ offset: z.number() }))
+  .handler(
+    async ({
+      data,
+    }: {
+      data: { offset: number };
+    }): Promise<{ grants: AdminSystemGrant[]; total: number }> => {
+      const response = await apiFetch(
+        `/api/admin/grants?limit=${ALL_GRANTS_LIMIT}&offset=${data.offset}`,
+      );
+      if (!response.ok) {
+        await extractApiError(response, 'Failed to fetch grants');
+      }
+      const json = (await response.json()) as { grants: RawGrant[]; total: number };
+      return { grants: json.grants.map(toAdminSystemGrant), total: json.total };
+    },
+  );
 
 export const allGrantsQueryOptions = queryOptions({
   queryKey: ['systemGrants'],
-  queryFn: () => getAllGrantsFn().then((r) => r.grants),
+  queryFn: () =>
+    fetchAllPages((offset) =>
+      getGrantsFn({ data: { offset } }).then(({ grants, total }) => ({ items: grants, total })),
+    ),
   staleTime: 30_000,
 });
 
@@ -162,13 +179,6 @@ export async function requireAllSectionCapabilities(sections: string[]): Promise
     }
   }
 }
-
-export const effectiveCapabilitiesOptions = (userId: string) =>
-  queryOptions<string[]>({
-    queryKey: ['effectiveCapabilities', userId],
-    queryFn: () => getEffectiveCapabilitiesFn().then((r) => r.capabilities),
-    staleTime: 30_000,
-  });
 
 // ── Mutations ────────────────────────────────────────────────────────
 
@@ -272,11 +282,17 @@ const auditFilterSchema = z.object({
 
 export type AuditFilters = z.infer<typeof auditFilterSchema>;
 
+/**
+ * An audit entry as the admin API sends it. `category` and `action` are any
+ * text: a newer LibreChat logs ones the panel doesn't mirror, and one such
+ * entry must not fail the page (or a deep-linked `?entryId=`). The filters
+ * keep their enums, since LibreChat refuses a value it doesn't know.
+ */
 const adminAuditLogEntrySchema = z.object({
   id: z.string(),
   schemaVersion: z.number(),
-  category: z.enum(AUDIT_CATEGORIES),
-  action: z.enum(AUDIT_ACTIONS),
+  category: z.string(),
+  action: z.string(),
   outcome: z.enum(AUDIT_OUTCOMES),
   severity: z.enum(AUDIT_SEVERITIES),
   actor: z.object({
@@ -351,11 +367,15 @@ export const getAuditLogPageFn = createServerFn({ method: 'GET' })
     await requireCapability(READ_AUDIT_LOG_CAPABILITY);
     /**
      * The LibreChat `/api/admin/audit-log` endpoint is a general-purpose event
-     * log, but this UI only renders (and `adminAuditLogEntrySchema` only parses)
-     * grant rows. Force `category=grant` so a non-grant event can never reach
-     * the strict parser and error the whole tab.
+     * log, but this tab lists capability grants and Insights permission
+     * changes only: ask for their categories (`AUDIT_LOG_CATEGORIES`), which
+     * the tab's action filters stay inside.
      */
-    const withDefaults: AuditFilters = { limit: AUDIT_LOG_PAGE_SIZE, ...data, category: ['grant'] };
+    const withDefaults: AuditFilters = {
+      limit: AUDIT_LOG_PAGE_SIZE,
+      ...data,
+      category: [...AUDIT_LOG_CATEGORIES],
+    };
     const response = await apiFetch(`/api/admin/audit-log${buildAuditLogQuery(withDefaults)}`);
     if (!response.ok) {
       await extractApiError(response, 'Failed to fetch audit log');
@@ -383,7 +403,7 @@ export const auditLogQueryOptions = (
 export const getAuditLogEntryFn = createServerFn({ method: 'GET' })
   /** Constrain to the backend's ObjectId shape so a crafted `entryId` (e.g.
    * `export.csv`) can't be proxied as a sibling audit-log sub-route. */
-  .validator(z.object({ id: z.string().regex(/^[a-f0-9]{24}$/i) }))
+  .validator(z.object({ id: z.string().regex(OBJECT_ID_PATTERN) }))
   .handler(
     async ({
       data,
@@ -415,8 +435,8 @@ export const exportAuditLogServerFn = createServerFn({ method: 'POST' })
   .validator(auditFilterSchema)
   .handler(async ({ data }: { data: AuditFilters }): Promise<Response> => {
     await requireCapability(READ_AUDIT_LOG_CAPABILITY);
-    /** Grant-scoped like the page fetch — this UI only deals with grant events. */
-    const scoped: AuditFilters = { ...data, category: ['grant'] };
+    /** Scoped like the page fetch: the tab's grant and Insights entries. */
+    const scoped: AuditFilters = { ...data, category: [...AUDIT_LOG_CATEGORIES] };
     const response = await apiFetch(
       `/api/admin/audit-log/export.csv${buildAuditLogQuery(scoped)}`,
       {

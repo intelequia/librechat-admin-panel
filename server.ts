@@ -1,11 +1,8 @@
 import { Glob } from 'bun';
 import { join } from 'node:path';
-import {
-  metricsResponse,
-  httpRequestsTotal,
-  httpRequestDurationSeconds,
-  normalizeMetricsPath,
-} from './src/server/metrics';
+import { watchMemory, createRequestObserver, parseMemoryThresholdsMb } from './src/server/logging';
+import { metricsResponse } from './src/server/metrics';
+import { parseTrustedProxies, describeTrustedProxies } from './src/server/proxy';
 
 const CLIENT_DIR = join(import.meta.dir, 'dist', 'client');
 const SERVER_ENTRY = new URL('./dist/server/server.js', import.meta.url);
@@ -27,6 +24,19 @@ if (env.NODE_ENV !== 'development') {
     process.exit(1);
   }
 }
+
+function readTrustedProxies(): number | undefined {
+  try {
+    return parseTrustedProxies(env.ADMIN_PANEL_TRUST_PROXY);
+  } catch (error) {
+    console.error(
+      `[admin-panel] ${error instanceof Error ? error.message : error} Refusing to start.`,
+    );
+    process.exit(1);
+  }
+}
+
+const trustedProxies = readTrustedProxies();
 
 const ONE_DAY = 86400;
 const rawMaxAge = Number(env.ADMIN_PANEL_STATIC_CACHE_MAX_AGE ?? env.STATIC_CACHE_MAX_AGE);
@@ -97,23 +107,9 @@ type Handler = { default: { fetch: (req: Request) => Promise<Response> } };
 
 const { default: handler } = (await import(SERVER_ENTRY.href)) as Handler;
 
-/** The status recorded for a request the client abandoned before it was answered (nginx's convention). */
-const CLIENT_CLOSED_REQUEST = '499';
-
-async function withHttpMetrics(
-  req: Request,
-  pathname: string,
-  getResponse: () => Response | Promise<Response>,
-): Promise<Response> {
-  const path = normalizeMetricsPath(pathname);
-  const end = httpRequestDurationSeconds.startTimer({ method: req.method, path });
-  const res = await getResponse();
-  /** TanStack Start answers an aborted server function with 500; that is the client leaving, not a server error. */
-  const statusCode = req.signal.aborted ? CLIENT_CLOSED_REQUEST : String(res.status);
-  httpRequestsTotal.inc({ method: req.method, path, status_code: statusCode });
-  end({ status_code: statusCode });
-  return res;
-}
+const observeRequest = createRequestObserver({
+  logRequests: env.ADMIN_PANEL_REQUEST_LOG !== 'false',
+});
 
 async function buildStaticRoutes(): Promise<Record<string, (req: Request) => Promise<Response>>> {
   const routes: Record<string, (req: Request) => Promise<Response>> = {};
@@ -122,11 +118,16 @@ async function buildStaticRoutes(): Promise<Record<string, (req: Request) => Pro
     const cache = getCacheHeaders(path);
     const routePath = `${BASE_PATH}/${path}`;
     routes[routePath] = (req) =>
-      withHttpMetrics(req, routePath, () => {
-        const res = new Response(file, { headers: { 'Content-Type': file.type, ...cache } });
-        applySecurityHeaders(res.headers);
-        return res;
-      });
+      observeRequest(
+        req,
+        routePath,
+        () => {
+          const res = new Response(file, { headers: { 'Content-Type': file.type, ...cache } });
+          applySecurityHeaders(res.headers);
+          return res;
+        },
+        { monitorBody: false },
+      );
   }
   return routes;
 }
@@ -139,12 +140,14 @@ const server = Bun.serve({
     '/health': () => new Response('ok'),
     ...(BASE_PATH ? { [`${BASE_PATH}`]: () => Response.redirect(`${BASE_PATH}/`, 302) } : {}),
     '/*': async (req) => {
+      // `getRequestIP()` in the server functions reads this field, which no header can set.
+      Object.defineProperty(req, 'ip', { value: server.requestIP(req)?.address });
       const url = new URL(req.url);
       const metricsPath =
         BASE_PATH && url.pathname.startsWith(BASE_PATH)
           ? url.pathname.slice(BASE_PATH.length) || '/'
           : url.pathname;
-      const res = await withHttpMetrics(req, metricsPath, () => handler.fetch(req));
+      const res = await observeRequest(req, metricsPath, () => handler.fetch(req));
       const patched = new Response(res.body, res);
       for (const [k, v] of Object.entries(NO_CACHE)) {
         patched.headers.set(k, v);
@@ -155,7 +158,11 @@ const server = Bun.serve({
   },
 });
 
+watchMemory(parseMemoryThresholdsMb(env.ADMIN_PANEL_MEMORY_LOG_THRESHOLDS_MB));
+
 console.log(`Admin panel listening on http://localhost:${server.port}${BASE_PATH}/`);
+
+console.log(`[admin-panel] ${describeTrustedProxies(trustedProxies)}`);
 
 if (!process.env.ADMIN_PANEL_METRICS_SECRET) {
   console.warn(

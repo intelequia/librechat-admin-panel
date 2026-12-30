@@ -8,7 +8,7 @@ import type {
   UnsafeConfigKey,
 } from './config';
 import type { LocalizeFn, ConfigLayers, ConfigSaveState, ConfigEditsState } from './hooks';
-import type { ImportTab, SaveEntry, TargetMode, SkippedChange } from './config-ui';
+import type { ImportTab, SaveEntry, TargetMode, SkippedChange, ImportEnumValue } from './config-ui';
 import type { ChangeSummaryItem, ChangeWarning, EntryKeyMove, VisibilityEdit } from './changes';
 import type { RevertTarget } from './values';
 import type { ConfigScope } from './scope';
@@ -283,6 +283,12 @@ export interface ChangesBarProps {
   review: ChangeReviewState;
 }
 
+/** The unsaved-changes bar while it is shown. */
+export interface ShownChangesBarProps extends ChangesBarProps {
+  /** Called as Discard is pressed, before the edits are dropped. */
+  onDiscard: () => void;
+}
+
 /** Props of the grouped review list (WS7). */
 export interface ReviewListProps extends Omit<ReviewRowViewProps, 'row' | 'leading'> {
   tabs: ReviewTab[];
@@ -358,12 +364,7 @@ export interface ReviewDetailValueProps {
 
 /** Why an imported key is left out (WS7). */
 export type ImportSkipReason =
-  | SkippedChange['reason']
-  | 'unsafeKey'
-  | 'reservedKey'
-  | 'dottedKey'
-  | 'dottedName'
-  | 'processMcp';
+  SkippedChange['reason'] | 'unsafeKey' | 'reservedKey' | 'dottedKey' | 'dottedName' | 'processMcp';
 
 /**
  * An imported secret an import never writes (WS7): the value is the mask
@@ -511,6 +512,8 @@ export interface ImportPreviewProps {
   isScope: boolean;
   included: ReadonlySet<string>;
   onToggle: (fieldPath: string, include: boolean) => void;
+  /** Enum values of the YAML the bundled schema doesn't list; the notice names those the import writes. */
+  unknownEnumValues: ImportEnumValue[];
 }
 
 /** What the wizard asks to write (WS7). */

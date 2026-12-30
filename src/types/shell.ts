@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { ConfigValue, ReadOnlyReason } from './config';
 import type { ConfigSectionConfig } from './config-ui';
 import type { ConfigScope } from './scope';
+import type { SerializableUser } from './server';
 
 /** Search params of `/configuration` (WS5). */
 export interface ConfigSearchParams {
@@ -32,7 +33,20 @@ export interface SectionMeta {
   excludePrefix?: string;
 }
 
+/** The last verified identity keeps an existing draft mounted during recovery. */
+export interface AppSessionContext {
+  pathname: string;
+  user: SerializableUser;
+  tenantId: string | null;
+}
+
 /** Context every route receives from `getRouter` (WS5: page shell). */
+/** What the `/_app` loader reports: whether it verified the capabilities on this navigation. */
+export interface AppGateLoaderData {
+  /** False when the capabilities request failed, even if an older answer is still cached. */
+  verified: boolean;
+}
+
 export interface RouterContext {
   queryClient: QueryClient;
 }
@@ -79,6 +93,8 @@ export type NavigationIntent = { kind: 'leave' } | { kind: 'scope'; name: string
 
 /** Options of `useNavigationGuard` (WS5: SH-6). */
 export interface NavigationGuardOptions {
+  /** Session recovery owns navigation until the write outcome has been shown. */
+  paused?: boolean;
   isDirty: boolean;
   discardEdits: () => void;
   /** Opens the change review ("Save & continue"). */
@@ -101,6 +117,7 @@ export interface NavigationGuardState {
 export interface NavigationGuardDialogProps
   extends Omit<NavigationGuardState, 'open'>, Pick<NavigationGuardState, 'open'> {
   changeCount: number;
+  saveDisabled?: boolean;
 }
 
 /** Why a section is shown read-only, and what its banner says (WS5; HF-8, FX-10, PR-7). */
@@ -214,7 +231,8 @@ export type ScopeParam =
 export interface RevealOptions {
   /** Where the target lands; `auto` centres a field and puts a section, group or card at the top. */
   align?: 'auto' | 'center' | 'start';
-  focus?: boolean;
+  /** Focus the target's control once it lands; `heading` focuses its section's or card's heading toggle instead. */
+  focus?: boolean | 'heading';
   highlight?: boolean;
   /** Called once with the revealed element, or null when it never appeared. */
   onDone?: (el: HTMLElement | null) => void;

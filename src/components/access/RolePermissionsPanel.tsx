@@ -2,20 +2,23 @@ import { useState } from 'react';
 import { Switch } from '@clickhouse/click-ui';
 import { PermissionTypes } from 'librechat-data-provider';
 import type * as t from '@/types';
-import { PERMISSION_TYPE_SCHEMA } from '@/constants';
-import { DecorativeIcon } from '@/components/shared';
+import { SelectAllHeader } from '@/components/shared';
+import { ADDED_TYPE_FIELDS } from '@/constants';
 import { useLocalize } from '@/hooks';
-import { cn } from '@/utils';
+import { cn, permissionFlags } from '@/utils';
 
-const PERMISSION_TYPE_ORDER: PermissionTypes[] = [
+const PERMISSION_TYPE_ORDER: t.RolePermissionType[] = [
   PermissionTypes.PROMPTS,
   PermissionTypes.AGENTS,
   PermissionTypes.MEMORIES,
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
   PermissionTypes.SKILLS,
+  'ARTIFACTS',
+  'PROJECTS',
   PermissionTypes.SHARED_LINKS,
   PermissionTypes.SCHEDULES,
+  'AGENT_EVENTS',
   PermissionTypes.BOOKMARKS,
   PermissionTypes.MULTI_CONVO,
   PermissionTypes.TEMPORARY_CHAT,
@@ -27,21 +30,23 @@ const PERMISSION_TYPE_ORDER: PermissionTypes[] = [
   PermissionTypes.MARKETPLACE,
 ];
 
-const multiPermTypes = PERMISSION_TYPE_ORDER.filter((pt) => PERMISSION_TYPE_SCHEMA[pt].length > 1);
-const singlePermTypes = PERMISSION_TYPE_ORDER.filter(
-  (pt) => PERMISSION_TYPE_SCHEMA[pt].length === 1,
-);
-
 export function RolePermissionsPanel({
   permissions,
   onChange,
   disabled,
 }: t.RolePermissionsPanelProps) {
   const localize = useLocalize();
-  const [collapsed, setCollapsed] = useState<Set<PermissionTypes>>(() => new Set(multiPermTypes));
+  const [expanded, setExpanded] = useState<ReadonlySet<t.RolePermissionType>>(new Set());
+  const types = PERMISSION_TYPE_ORDER.filter(
+    (type) => permissions[type] || !(type in ADDED_TYPE_FIELDS),
+  );
+  const isMulti = (type: t.RolePermissionType) =>
+    permissionFlags(type, permissions[type]).length > 1;
+  const multiPermTypes = types.filter(isMulti);
+  const singlePermTypes = types.filter((type) => !isMulti(type));
 
-  const toggleCollapsed = (type: PermissionTypes) => {
-    setCollapsed((prev) => {
+  const toggleExpanded = (type: t.RolePermissionType) => {
+    setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(type)) next.delete(type);
       else next.add(type);
@@ -49,88 +54,61 @@ export function RolePermissionsPanel({
     });
   };
 
-  const handleToggle = (type: PermissionTypes, perm: string, value: boolean) => {
+  const handleToggle = (type: t.RolePermissionType, perm: string, value: boolean) => {
     const updated = { ...permissions };
     updated[type] = { ...updated[type], [perm]: value };
     onChange(updated);
   };
 
-  const handleToggleAll = (type: PermissionTypes, value: boolean) => {
+  const handleToggleAll = (type: t.RolePermissionType, value: boolean) => {
     const updated = { ...permissions };
-    const perms = PERMISSION_TYPE_SCHEMA[type];
+    const perms = permissionFlags(type, permissions[type]);
     const section: Record<string, boolean> = {};
     for (const p of perms) section[p] = value;
     updated[type] = section;
     onChange(updated);
   };
 
-  const descKey = (type: PermissionTypes) => `com_perm_desc_${type}`;
+  const descKey = (type: t.RolePermissionType) => `com_perm_desc_${type}`;
 
   return (
     <div className="flex flex-col gap-4">
       {/* Expandable permission cards */}
       <div className="flex flex-col gap-2">
         {multiPermTypes.map((type) => {
-          const perms = PERMISSION_TYPE_SCHEMA[type];
           const section = permissions[type] ?? {};
+          const perms = permissionFlags(type, section);
           const allEnabled = perms.every((p) => section[p] === true);
-          const isOpen = !collapsed.has(type);
+          const isOpen = expanded.has(type);
           const description = localize(descKey(type));
           const hasDescription = description !== descKey(type);
+          const label = localize(`com_perm_type_${type}`);
+          const panelId = `perm-group-${type}`;
 
           return (
             <div key={type} className="rounded-lg border border-(--cui-color-stroke-default)">
-              <div
-                role="button"
-                tabIndex={0}
-                aria-expanded={isOpen}
-                onClick={() => toggleCollapsed(type)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    toggleCollapsed(type);
-                  }
-                }}
-                className={cn(
-                  'flex w-full cursor-pointer items-center justify-between px-4 py-3 transition-colors hover:bg-(--cui-color-background-hover) focus-visible:bg-(--cui-color-background-hover) focus-visible:outline-1 focus-visible:outline-(--cui-color-outline)',
-                  isOpen ? 'rounded-t-lg' : 'rounded-lg',
-                )}
-              >
-                <div className="flex flex-1 items-center gap-2">
-                  <DecorativeIcon
-                    name="chevron-right"
-                    size="sm"
-                    className={cn(
-                      'text-(--cui-color-text-muted) transition-transform',
-                      isOpen && 'rotate-90',
-                    )}
-                  />
-                  <div className="flex flex-col">
-                    <span className="text-sm font-medium text-(--cui-color-text-default)">
-                      {localize(`com_perm_type_${type}`)}
-                    </span>
-                    {hasDescription && (
-                      <span className="text-xs text-(--cui-color-text-muted)">{description}</span>
-                    )}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
-                  <span className="text-xs text-(--cui-color-text-muted)">
-                    {allEnabled
-                      ? localize('com_ui_all')
-                      : `${perms.filter((p) => section[p]).length}/${perms.length}`}
-                  </span>
-                  <Switch
-                    id={`perm-all-${type}`}
-                    checked={allEnabled}
-                    onCheckedChange={(v) => handleToggleAll(type, v)}
-                    disabled={disabled}
-                    aria-label={`${localize(`com_perm_type_${type}`)}: ${localize('com_ui_select_all')}`}
-                  />
-                </div>
-              </div>
+              <SelectAllHeader
+                open={isOpen}
+                onToggle={() => toggleExpanded(type)}
+                controls={panelId}
+                label={label}
+                description={hasDescription ? description : undefined}
+                summary={
+                  allEnabled
+                    ? localize('com_ui_all')
+                    : `${perms.filter((p) => section[p]).length}/${perms.length}`
+                }
+                switchId={`perm-all-${type}`}
+                switchLabel={`${label}: ${localize('com_ui_select_all')}`}
+                checked={allEnabled}
+                onCheckedChange={(v) => handleToggleAll(type, v)}
+                disabled={disabled}
+              />
               {isOpen && (
-                <div className="border-t border-(--cui-color-stroke-default) px-4 py-2">
+                <div
+                  id={panelId}
+                  className="border-t border-(--cui-color-stroke-default) px-4 py-2"
+                >
                   <div className="flex flex-col gap-1 pl-6">
                     {perms.map((perm) => (
                       <label
@@ -149,7 +127,7 @@ export function RolePermissionsPanel({
                           checked={section[perm] ?? false}
                           onCheckedChange={(v) => handleToggle(type, perm, v)}
                           disabled={disabled}
-                          aria-label={`${localize(`com_perm_type_${type}`)}: ${localize(`com_perm_${perm}`)}`}
+                          aria-label={`${label}: ${localize(`com_perm_${perm}`)}`}
                         />
                       </label>
                     ))}
@@ -170,13 +148,13 @@ export function RolePermissionsPanel({
           <div
             className={
               singlePermTypes.length > 6
-                ? 'grid w-fit grid-cols-[auto_auto_auto] gap-x-4 gap-y-1.5'
+                ? 'grid min-w-0 grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2 md:grid-cols-3'
                 : 'flex flex-wrap gap-x-6 gap-y-1.5'
             }
           >
             {singlePermTypes.map((type) => {
-              const perm = PERMISSION_TYPE_SCHEMA[type][0];
               const section = permissions[type] ?? {};
+              const [perm] = permissionFlags(type, section);
               const switchId = `perm-${type}-${perm}`;
               return (
                 <label

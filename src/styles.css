@@ -251,11 +251,6 @@ code {
   font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New', monospace;
 }
 
-/* click-ui stacks a menu item's icon above its label on narrow screens; keep them on one line. */
-[role='menuitem'] > [data-testid='container'] {
-  flex-direction: row;
-}
-
 /* An unavailable row action stays focusable (so its reason is read) but looks unavailable. */
 [role='menuitem'][aria-disabled='true'] {
   color: var(--cui-color-text-muted);
@@ -394,9 +389,19 @@ button.row-link:focus-visible {
 }
 
 /* click-ui DatePicker: round the PopoverTrigger button so the global
-   focus-visible outline matches the input wrapper's border-radius. */
+   focus-visible outline matches the input wrapper's border-radius. Its
+   input wrapper is a fixed 250px; capped at the width there is, the audit
+   log's date filters fit a 320px screen instead of scrolling sideways. */
 .audit-date-cell button {
   border-radius: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.audit-date-cell button div,
+.audit-date-cell button input {
+  min-width: 0;
+  max-width: 100%;
 }
 
 input:not([cmdk-input]):focus-visible,
@@ -404,6 +409,13 @@ textarea:focus-visible,
 select:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color) !important;
   outline-offset: 1px !important;
+}
+
+/* An open click-ui Select keeps focus in its search input, which has zero
+   height unless the Select shows its search: ringed, it drew a line across
+   the first option. The highlighted option already shows the user's place. */
+[data-testid='select-search-input']:not([class*='search-bar_show-search']):focus-visible {
+  outline: none !important;
 }
 
 /* CUI input components draw their border on a wrapper: ring the wrapper
@@ -428,6 +440,15 @@ select:focus-visible {
 
 .select-field-a11y button:focus-visible {
   outline-offset: 1px !important;
+}
+
+/* click-ui rings the keyboard-highlighted option of a Select or Dropdown 2px
+   inside the option. A Select's option list is as wide as its trigger, 2px
+   wider than the popover's clip box, so that ring loses its right edge. Draw
+   it 4px inside. (Its color already comes from the app's focus color: this
+   unlayered sheet outranks click-ui's `clickui` layer.) */
+[data-input-modality='keyboard'] [data-highlighted] {
+  outline-offset: -4px;
 }
 
 .auth-card {
@@ -461,6 +482,15 @@ select:focus-visible {
   border-radius: var(--cui-radii-sm) !important;
 }
 
+/* Ring these inside so the whole ring shows: the sidebar's collapse toggle
+   sits flush with the panel's clipped edges and the bottom of the viewport,
+   and a switch group's disclosure button fills its card's header beside the
+   "Select all" switch (ringed inside the card, not across its border). */
+.sidebar-toggle:focus-visible,
+.select-all-toggle:focus-visible {
+  outline-offset: calc(-1 * var(--focus-ring-width)) !important;
+}
+
 .scope-selector-dialog {
   width: min(640px, calc(100vw - 2rem));
 }
@@ -475,14 +505,14 @@ select:focus-visible {
   text-decoration: none;
 }
 
-/* The highlighted option's secondary text reads in the default color: muted text on the active background is below 4.5:1. */
+.scope-item[data-active='true'] {
+  background: var(--cui-color-background-hover);
+}
+
+/* Comes after the open-profile rule so the highlight still shows on the open profile; muted text on the active background is below 4.5:1, so it reads in the default color. */
 .scope-item[aria-selected='true'] {
   --cui-color-text-muted: var(--cui-color-text-default);
   background: var(--cui-color-background-active);
-}
-
-.scope-item[data-active='true'] {
-  background: var(--cui-color-background-hover);
 }
 
 .scope-action {
@@ -1139,10 +1169,23 @@ body > div:has(+ .modal-frost) {
 }
 
 /* click-ui switch: the off track meets 3:1 against the page in both themes
-   (#cccfd3 / #606060 did not). Unlayered so it wins over click-ui's sheet. */
+   (#cccfd3 / #606060 did not). The success badge (Active, Granted) takes the
+   settings success green: click-ui's light #008a0b on its tint is 4.32:1 at
+   the badge's 10px, short of AA's 4.5:1. Unlayered so it wins over
+   click-ui's sheet. */
 :root[data-cui-theme] {
   --click-switch-color-background-default: var(--settings-switch-off);
   --click-switch-color-stroke-default: var(--settings-switch-off);
+  --click-badge-opaque-color-text-success: var(--settings-success-fg);
+}
+
+/* A focused or pressed danger button (Delete, Clear) keeps AA contrast: on
+   click-ui's light 0.3-alpha red, its #c10000 text is 4.06:1. The hover
+   tint, 0.2 alpha, gives 4.75:1, and the focus ring still marks focus. The
+   dark text passes on click-ui's dark tint. Unlayered so it wins over
+   click-ui's sheet. */
+:root[data-cui-theme='light'] {
+  --click-button-basic-color-danger-background-active: rgb(100% 13.725% 13.725% / 0.2);
 }
 
 /* One accent in both themes (VS-1, VS-9): click-ui's dark theme paints the
@@ -1628,6 +1671,11 @@ body > div:has(+ .modal-frost) {
 
 .settings-group .settings-group .settings-group .settings-group {
   --settings-indent: calc(var(--settings-nest-step) * 4);
+}
+
+/* A deep list's cards are indented by their group already; its rows need the width on phones. */
+.settings-group .settings-group .settings-group [data-entry-card] {
+  --settings-indent: 0px;
 }
 
 .settings-group-header {

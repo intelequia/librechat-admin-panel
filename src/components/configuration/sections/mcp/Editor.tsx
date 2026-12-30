@@ -20,7 +20,7 @@ import { RecordObjectField } from '../../fields/RecordObjectField';
 import { SecretNotSentNotice } from '../../fields/SecretField';
 import { UnknownSettings } from '../../UnknownSettings';
 import { InstructionsField } from './Instructions';
-import { TransportSelect } from './Transport';
+import { TransportSelect } from './Select';
 import { labelForPath } from '../../meta';
 import { McpAuthMethod } from './Method';
 import { McpFieldGroup } from './Group';
@@ -52,6 +52,11 @@ function withoutDerived(entry: t.ConfigRecord): t.ConfigRecord {
 /** An object of settings (not a list or record): its rows render in a group of their own. */
 function isNestedObject(field: t.SchemaField): boolean {
   return Boolean(field.children?.length) && !field.isArray && field.type !== 'record';
+}
+
+/** A list of objects (`oauthToolCatalog`): edited entry by entry, each entry's settings as rows. */
+function isObjectList(field: t.SchemaField): boolean {
+  return Boolean(field.children?.length) && Boolean(field.isArray);
 }
 
 const GROUPED: ReadonlySet<string> = new Set([
@@ -146,7 +151,9 @@ export function McpServerEditor({
   const renderField = (key: string, options?: Partial<t.McpFieldRowProps>): ReactNode => {
     const field = fieldsByKey.get(key);
     if (!field || !isShown(key)) return null;
-    if (isNestedObject(field)) return renderObject(field, entry, entryPath, onChange);
+    if (isNestedObject(field) || isObjectList(field)) {
+      return renderObject(field, entry, entryPath, onChange);
+    }
     return (
       <McpField
         key={key}

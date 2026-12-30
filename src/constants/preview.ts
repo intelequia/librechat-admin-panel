@@ -16,6 +16,7 @@ export const PREVIEW_IGNORE_REASON_KEYS: Readonly<Record<t.PreviewIgnoreReason, 
   secret_rebinding: 'com_config_preview_ignored_secret_rebinding',
   destination_restored: 'com_config_preview_ignored_destination_restored',
   env_reference_not_allowed: 'com_config_preview_ignored_env_reference_not_allowed',
+  env_destination_not_allowed: 'com_config_preview_ignored_env_destination_not_allowed',
   invalid_theme: 'com_config_preview_ignored_invalid_theme',
   tenant_hidden: 'com_config_preview_ignored_tenant_hidden',
   unknown: 'com_config_preview_ignored_unknown',
@@ -39,6 +40,7 @@ export const CATALOG_ENDPOINT_REASON_KEYS: Readonly<Record<t.CatalogEndpointReas
   missing_api_key: 'com_config_providers_reason_missing_api_key',
   missing_base_url: 'com_config_providers_reason_missing_base_url',
   missing_models: 'com_config_providers_reason_missing_models',
+  private_address: 'com_config_providers_reason_private_address',
   unknown: 'com_config_providers_status_disabled_desc',
 };
 

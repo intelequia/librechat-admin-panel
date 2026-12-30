@@ -1,3 +1,4 @@
+import type { DialogContentProps } from '@radix-ui/react-dialog';
 import type { ReactNode } from 'react';
 import type {
   ConfigValue,
@@ -136,6 +137,21 @@ export interface ConfigTabContentProps {
   onClearFilter?: () => void;
   /** Turns "Set values only" off from its empty state (WS5). */
   onShowAll?: () => void;
+}
+
+/** The open tab's settings, inside `ConfigTabContent` and its status region. */
+export interface TabSettingsProps extends ConfigTabContentProps {
+  /** Puts why the tab shows no settings in the status region ('' once it shows some again). */
+  onEmptyState: (message: string) => void;
+}
+
+/** Why the tab shows no settings (a filter that matches nothing, "Set values only"). */
+export interface EmptyTabStateProps {
+  message: string;
+  /** The way out: Clear filter, Show all. */
+  action?: ReactNode;
+  /** Called with `message` while it shows, and with '' once it goes. */
+  onShown: (message: string) => void;
 }
 
 export interface ConfigTableOfContentsProps {
@@ -422,6 +438,14 @@ export interface ImportValidationError {
   message: string;
 }
 
+/** A text value an enum of the bundled schema doesn't list, kept on import and named in the review. */
+export interface ImportEnumValue {
+  path: string;
+  value: string;
+  /** The values the bundled schema lists there. */
+  options: Array<string | number>;
+}
+
 export interface ImportParseResult {
   success: boolean;
   error?: string;
@@ -430,6 +454,8 @@ export interface ImportParseResult {
   appConfig: ConfigRecord | null;
   /** Leaf paths the panel's bundled schema does not describe (kept on import). */
   unknownPaths: string[];
+  /** Enum values the bundled schema doesn't list (a newer LibreChat's members, or typos), kept. */
+  unknownEnumValues: ImportEnumValue[];
   /** 1-based line and column of a YAML syntax error. */
   mark?: { line: number; column: number };
 }
@@ -469,6 +495,21 @@ export interface ScopeSelectorProps {
   onError?: (message: string) => void;
   /** Unsaved edits: the open profile can't be deleted until they are saved or discarded. */
   isDirty?: boolean;
+}
+
+/** The scope selector's dialog, which stays open while its views swap inside it. */
+export interface ScopeDialogProps
+  extends
+    Pick<ScopeSelectorProps, 'open' | 'onOpenChange'>,
+    Pick<DialogContentProps, 'onCloseAutoFocus'> {
+  title: string;
+  description: string;
+  /** Names the view's cmdk menu (each view mounts its own); omitted when the view has none. */
+  menu?: string;
+  /** The menu's highlighted option, when the view controls it. */
+  value?: string;
+  onValueChange?: (value: string) => void;
+  children: ReactNode;
 }
 
 export interface ScopeTriggerButtonProps {
@@ -630,4 +671,19 @@ export interface UnknownSettingsProps {
   fields: SchemaField[];
   value: ConfigValue;
   path: string;
+}
+
+/** Props of one Langfuse connection key (public or secret). */
+export interface LangfuseKeyFieldProps {
+  /** The text field's id (and form name). */
+  id: string;
+  label: string;
+  /** The stored key, masked: shown as a button that opens the key for editing. Undefined while editing. */
+  preview?: string;
+  autoFocus: boolean;
+  value: string;
+  placeholder: string;
+  disabled: boolean;
+  onEdit: () => void;
+  onChange: (value: string) => void;
 }

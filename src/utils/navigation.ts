@@ -2,14 +2,29 @@ import { PrincipalType } from 'librechat-data-provider';
 import type * as t from '@/types';
 
 /**
- * An in-app path (with its search string) that is safe to navigate to after
- * login, or `/`. Anything that could leave the app (`//host`, `/\host`,
- * `https://…`, `javascript:`) falls back to `/`.
+ * A normalized in-app path with its query and fragment, or `/` when the
+ * browser could interpret it as an external URL.
  */
 export function toSafeRedirect(value: string | undefined): string {
   if (!value || !value.startsWith('/')) return '/';
   if (value.startsWith('//') || value.startsWith('/\\')) return '/';
-  return value;
+  const origin = 'https://admin.invalid';
+  try {
+    const url = new URL(value, origin);
+    if (url.origin !== origin || url.pathname.startsWith('//')) return '/';
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return '/';
+  }
+}
+
+/**
+ * An in-app path as the browser sees it under the panel's base path
+ * (`VITE_BASE_PATH`). The router adds the base path to a `to`, but sends a
+ * `redirect({ href })` as it is.
+ */
+export function withBasePath(path: string, basePath: string | undefined): string {
+  return `${(basePath ?? '').replace(/\/$/, '')}${path}`;
 }
 
 const PRINCIPAL_TYPES: ReadonlySet<string> = new Set([
@@ -18,7 +33,8 @@ const PRINCIPAL_TYPES: ReadonlySet<string> = new Set([
   PrincipalType.USER,
 ]);
 
-function isScopePrincipalType(value: string): value is t.ScopePrincipalType {
+/** Whether `value` is a kind of principal a profile is for: a role, a group or a user. */
+export function isScopePrincipalType(value: string): value is t.ScopePrincipalType {
   return PRINCIPAL_TYPES.has(value);
 }
 

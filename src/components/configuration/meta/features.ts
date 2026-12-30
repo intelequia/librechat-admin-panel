@@ -26,6 +26,19 @@ const INTERFACE_META: t.FieldMetaRegistry = {
     enumLabels: {
       all: 'com_config_enum_retention_all',
       temporary: 'com_config_enum_retention_temporary',
+      ephemeral: 'com_config_enum_retention_ephemeral',
+    },
+  },
+  'interface.landingFooter': {
+    enumLabels: {
+      true: 'com_config_enum_landingFooter_page',
+      composer: 'com_config_enum_landingFooter_composer',
+    },
+  },
+  'interface.messageAuthor': {
+    enumLabels: {
+      always: 'com_config_enum_messageAuthor_always',
+      whenDifferent: 'com_config_enum_messageAuthor_whenDifferent',
     },
   },
   'interface.generalChatRetention': {
@@ -48,6 +61,21 @@ const INTERFACE_META: t.FieldMetaRegistry = {
     labelKey: 'com_config_label_skills_defaultActiveOnShare',
     descriptionKey: 'com_config_desc_interface_skills_defaultActiveOnShare',
     runtimeDefault: false,
+  },
+  'interface.marketplace.categories': { labelKey: 'com_config_label_categories' },
+  'interface.marketplace.categories.enableDefaultCategories': {
+    labelKey: 'com_config_label_categories_builtin',
+    descriptionKey: 'com_config_desc_categories_builtin',
+    runtimeDefault: true,
+  },
+  'interface.marketplace.categories.list': { labelKey: 'com_config_label_categories_list' },
+  'interface.marketplace.categories.list[].value': {
+    labelKey: 'com_config_label_category_value',
+    descriptionKey: 'com_config_desc_category_value',
+  },
+  'interface.marketplace.categories.list[].label': {
+    labelKey: 'com_config_label_category_label',
+    descriptionKey: 'com_config_desc_category_label',
   },
   'interface.traceViewer': {
     order: [

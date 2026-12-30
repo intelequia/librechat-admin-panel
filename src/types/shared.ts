@@ -1,5 +1,6 @@
+import type { ReactNode, Ref, RefObject, MutableRefObject } from 'react';
 import type { AdminUserSearchResult } from '@librechat/data-schemas';
-import type { ReactNode, RefObject, MutableRefObject } from 'react';
+import type { ButtonProps } from '@clickhouse/click-ui';
 import type { MenuIconName } from './scope';
 
 export interface ReorderableListHandle {
@@ -100,6 +101,7 @@ export interface SearchInputProps {
   placeholder: string;
   className?: string;
   ariaLabel?: string;
+  inputRef?: Ref<HTMLInputElement>;
 }
 
 export interface SelectedMemberListProps {
@@ -125,6 +127,24 @@ export interface StatusToggleProps {
   disabled?: boolean;
 }
 
+export interface SelectAllHeaderProps {
+  /** Whether the group's switches are shown. */
+  open: boolean;
+  onToggle: () => void;
+  /** The id of the element holding the group's switches, while it is shown. */
+  controls: string;
+  label: string;
+  description?: string;
+  /** How many of the group's switches are on ("All", "2/5"). */
+  summary: string;
+  switchId: string;
+  /** The accessible name of the "Select all" switch. */
+  switchLabel: string;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  disabled?: boolean;
+}
+
 export interface CloseButtonProps {
   onClick: () => void;
   /** The accessible name and tooltip ("Close review"). */
@@ -137,6 +157,12 @@ export interface TrashButtonProps {
   ariaLabel: string;
   size?: 'xs' | 'sm';
   disabled?: boolean;
+  buttonRef?: Ref<HTMLButtonElement>;
+}
+
+export interface BusyButtonProps extends ButtonProps {
+  /** The button's action is running: it shows a spinner and ignores presses, but keeps focus. */
+  busy: boolean;
 }
 
 export interface PaginationProps {
@@ -169,3 +195,6 @@ export interface DiscardPromptState {
 export interface WarningListProps {
   notes: readonly string[];
 }
+
+/** Where lost focus goes: an element, or a lookup run only if the ones before it can't take focus. */
+export type FocusTarget = HTMLElement | null | undefined | (() => HTMLElement | null | undefined);
